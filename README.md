@@ -3,7 +3,7 @@
 
 - 配置jdk环境变量  
 ```
-export JAVA_HOME=/home/jdk-19.0.2+7
+export JAVA_HOME=/home/jdk-21
 export PATH=$JAVA_HOME/bin:$PATH
 ```
 
@@ -13,45 +13,30 @@ export PATH=$JAVA_HOME/bin:$PATH
 
 apt install sdkmanager
 local.properties配置sdk.dir=/opt/android-sdk
-sdkmanager --install "build-tools;36.0.0-rc5"
-sdkmanager --install "platforms;android-36"
+sdkmanager --install "build-tools;36.0.0"
+sdkmanager --install "platforms;android-37.0"
 sdkmanager --install "ndk;27.0.12077973"
 sdkmanager --install "cmake;3.22.1"
 ```
 
-- 如果不需要在linux下面打包android apk可以将以下代码注释
-```agsl
+## Android 打包
 
-compose/build.gradle.kts
-// alias(libs.plugins.androidApplication)
+在 Windows 执行 `.\gradlew.bat :androidApp:assembleRelease`，在 Linux 执行
+`./gradlew :androidApp:assembleRelease`。一次构建生成两个使用项目签名配置的 APK：
 
-/*   androidTarget {
-compilerOptions {
-jvmTarget.set(JvmTarget.JVM_21)
-}
-}*/
+| Flavor | applicationId | 产物目录 |
+| --- | --- | --- |
+| `original` | `com.example.socketcan` | `androidApp/build/outputs/apk/original/release/` |
+| `androidSettings` | `android.test.settings` | `androidApp/build/outputs/apk/androidSettings/release/` |
 
-/*   androidMain.dependencies {
-implementation(compose.preview)
-implementation(libs.androidx.activity.compose)
-compileOnly(files("libs/framework.jar"))
-}*/
+两个 Release APK 也会自动汇总到项目根目录的 `build/v<版本号>/`，例如 `build/v3.1.0/`。
 
-/*
-android {
-}
-dependencies {
-debugImplementation(compose.uiTooling)
-}
-*/*/
+## Desktop 打包
 
-build.gradle.kts
-//    alias(libs.plugins.androidApplication) apply false
-//    alias(libs.plugins.androidLibrary) apply false
-
-
-
-```
+在 Windows 执行 `.\gradlew.bat :composeApp:createDistributable`，在 Linux 执行
+`./gradlew :composeApp:createDistributable`。桌面应用输出到
+`composeApp/build/compose/binaries/main/app/`。用 `:composeApp:packageDistributionForCurrentOS`
+可打包当前系统的安装包。
 
 - linux debian需要安装以下才能正常打包deb包   
 ```agsl
@@ -98,3 +83,6 @@ Linux:
 
 - linux debian安装好deb包可以用sudo命令运行  
 sudo /opt/socketcan/bin/SocketCan
+
+
+TODO android版本 需要改造成普通app，系统增加权限
