@@ -3,6 +3,8 @@ package com.example.socketcan
 interface Platform {
     val os: String
     val arch: String
+    suspend fun prepareNativeLibrary() {}
+    val canError: String? get() = null
 }
 
 expect fun getPlatform(): Platform
@@ -23,7 +25,7 @@ expect fun setCanUp(name: String, onCanUp: (Boolean) -> Unit)
 expect fun setCanDown(name: String, onCanDown: (Boolean) -> Unit)
 
 /**
- * 判断是否需要su权限或者system权限
+ * 检查当前 CAN 控制接口是否可用
  */
 expect fun needUpdateSystem(): Boolean
 
@@ -44,7 +46,7 @@ expect fun getCanList(): List<String>
 
 expect fun canOpen(canName: String): Int
 expect fun canClose(socketFd: Int): Int
-expect fun canRead(socketFd: Int): LongArray
+expect fun canRead(socketFd: Int): LongArray?
 expect fun canWrite(
     socketFd: Int,
     canId: Long,
@@ -53,4 +55,3 @@ expect fun canWrite(
     dateLength: Int,
     data: ByteArray
 ): Int
-

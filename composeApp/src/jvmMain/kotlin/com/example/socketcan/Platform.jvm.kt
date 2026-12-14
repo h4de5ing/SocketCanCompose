@@ -3,6 +3,7 @@ package com.example.socketcan
 import com.example.socketcan.other.exec
 
 class JVMPlatform : Platform {
+    override suspend fun prepareNativeLibrary() = com.example.socketcan.other.copyLibraryToTemp()
     override val os: String = System.getProperty("os.name") ?: ""
     override val arch: String = System.getProperty("os.arch") ?: ""
 }
@@ -59,7 +60,7 @@ actual fun canClose(socketFd: Int): Int {
     return if (SocketCAN.isSupported()) SocketCAN.socketcanClose(socketFd) else -1
 }
 
-actual fun canRead(socketFd: Int): LongArray {
+actual fun canRead(socketFd: Int): LongArray? {
     try {
         return SocketCAN.socketcanRead(socketFd)
     } catch (e: Exception) {

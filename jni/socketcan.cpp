@@ -1,5 +1,6 @@
 #include <jni.h>
-#include <stdio.h>
+#include <errno.h>
+#include <poll.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
@@ -22,13 +23,13 @@
 extern "C" {
 
 JNIEXPORT jint JNICALL
-Java_com_example_socketcan_SocketCAN_socketcanOpen(JNIEnv *env, jobject thiz, jstring can_interface) {
+Java_com_example_socketcan_SocketCAN_socketcanOpen(JNIEnv *env, jclass clazz, jstring can_interface) {
     int socket_fd;
-    struct ifreq interface_request;
+    struct ifreq interface_request{};
     struct sockaddr_can address;
 
     // 创建CAN socket
-    if ((socket_fd = socket(PF_CAN, SOCK_RAW, CAN_RAW)) < 0) {
+    if ((socket_fd = socket(PF_CAN, SOCK_RAW | SOCK_NONBLOCK | SOCK_CLOEXEC, CAN_RAW)) < 0) {
         return SOCKET_OPEN_ERROR;
     }
 
@@ -64,7 +65,7 @@ Java_com_example_socketcan_SocketCAN_socketcanOpen(JNIEnv *env, jobject thiz, js
 }
 
 JNIEXPORT jint JNICALL
-Java_com_example_socketcan_SocketCAN_socketcanClose(JNIEnv *env, jobject thiz, jint socket_fd) {
+Java_com_example_socketcan_SocketCAN_socketcanClose(JNIEnv *env, jclass clazz, jint socket_fd) {
     if (socket_fd >= 0) {
         return close(socket_fd);
     }
@@ -72,10 +73,12 @@ Java_com_example_socketcan_SocketCAN_socketcanClose(JNIEnv *env, jobject thiz, j
 }
 
 JNIEXPORT jint JNICALL
-Java_com_example_socketcan_SocketCAN_socketcanWrite(JNIEnv *env, jobject thiz, jint socket_fd,
+Java_com_example_socketcan_SocketCAN_socketcanWrite(JNIEnv *env, jclass clazz, jint socket_fd,
                                          jlong can_id, jboolean is_extended, jboolean is_remote,
                                          jint data_length, jbyteArray data_array) {
-    if (socket_fd < 0 || data_length < 0 || data_length > CAN_MAX_DATA_LENGTH) {
+    if (socket_fd < 0 || data_length < 0 || data_length > CAN_MAX_DATA_LENGTH ||
+        !data_array || data_length > env->GetArrayLength(data_array) ||
+        can_id < 0 || can_id > (is_extended ? CAN_EFF_MASK : CAN_SFF_MASK)) {
         return -1;
     }
 
@@ -108,17 +111,19 @@ Java_com_example_socketcan_SocketCAN_socketcanWrite(JNIEnv *env, jobject thiz, j
 }
 
 JNIEXPORT jlongArray JNICALL
-Java_com_example_socketcan_SocketCAN_socketcanRead(JNIEnv *env, jobject thiz, jint socket_fd) {
-    if (socket_fd < 0) {
-        return NULL;
-    }
+Java_com_example_socketcan_SocketCAN_socketcanRead(JNIEnv *env, jclass clazz, jint socket_fd) {
+    // 超时让接收协程检查取消状态，空数组表示连接异常。
+    if (socket_fd < 0) return env->NewLongArray(0);
+    pollfd pfd{socket_fd, POLLIN, 0};
+    int ready = poll(&pfd, 1, 100);
+    if (ready == 0 || (ready < 0 && errno == EINTR)) return nullptr;
+    if (ready < 0 || !(pfd.revents & POLLIN)) return env->NewLongArray(0);
 
-    struct can_frame frame;
+    struct can_frame frame{};
     ssize_t bytes_read = read(socket_fd, &frame, sizeof(frame));
-
-    if (bytes_read != sizeof(frame)) {
-        return NULL;
-    }
+    if (bytes_read < 0 && (errno == EINTR || errno == EAGAIN)) return nullptr;
+    if (bytes_read != sizeof(frame) || frame.can_dlc > CAN_MAX_DATA_LENGTH)
+        return env->NewLongArray(0);
 
     // 创建返回数组：[can_id, is_extended, is_remote, data_length, data0, data1, ...]
     jlong result[CAN_FRAME_SIZE] = {0};

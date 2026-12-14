@@ -1,6 +1,7 @@
 package com.example.socketcan
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
@@ -29,7 +30,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import com.example.socketcan.other.copyLibraryToTemp
 import com.example.socketcan.other.nowTime
 import com.example.socketcan.other.parseDataValue
 import com.russhwolf.settings.Settings
@@ -87,7 +87,8 @@ data class CanFrame(val id: Long, val eff: Long, val rtr: Long, val len: Int, va
     }
 }
 
-class CanChannelState(var name: String, initialBaudRate: Int) {
+class CanChannelState(initialName: String, initialBaudRate: Int) {
+    var name by mutableStateOf(initialName)
     var isUp by mutableStateOf(isCanUp(name))
     var isOpened by mutableStateOf(false)
     var baudRate by mutableIntStateOf(initialBaudRate)
@@ -96,14 +97,14 @@ class CanChannelState(var name: String, initialBaudRate: Int) {
     var log by mutableStateOf(listOf<String>())
     var isOrigin by mutableStateOf(true)
     var isLogEmpty by mutableStateOf(false)
-    var canID by mutableIntStateOf(-1)
+    private var canID = -1
     private var job: Job? = null
 
     fun up(onResult: (ok: Boolean) -> Unit = {}) {
         if (isUp) return
         setCanUp(name) { ok ->
             isUp = ok
-            addLog(if (ok) "✅ $name up" else "❌ $name up failed,please setRate and try again")
+            addLog(if (ok) "✅ $name up" else getPlatform().canError ?: "❌ $name up failed")
             onResult(ok)
         }
     }
@@ -113,7 +114,7 @@ class CanChannelState(var name: String, initialBaudRate: Int) {
         close()
         setCanDown(name) { ok ->
             isUp = !ok
-            addLog(if (ok) "🔒 $name down" else "❌ $name down failed")
+            addLog(if (ok) "🔒 $name down" else getPlatform().canError ?: "❌ $name down failed")
             onResult(ok)
         }
     }
@@ -125,7 +126,7 @@ class CanChannelState(var name: String, initialBaudRate: Int) {
                 addLog("⚙️ $name rate → ${rate / 1000}k")
                 onResult(true)
             } else {
-                addLog("❌ $name setRate failed")
+                addLog(getPlatform().canError ?: "❌ $name setRate failed")
                 onResult(false)
             }
         }
@@ -148,29 +149,41 @@ class CanChannelState(var name: String, initialBaudRate: Int) {
     fun close() {
         if (!isOpened) return
         job?.cancel(); job = null
-        if (canID >= 0) canID = canClose(canID)
+        canID = -1
         isOpened = false
         addLog("🔌 $name closed")
     }
 
-    fun send(id: Long, eff: Long, rtr: Long, data: ByteArray) {
+    fun send(id: Long, eff: Long, rtr: Long, data: ByteArray): Boolean {
         if (!isOpened) {
             addLog("⚠️ $name not opened")
-            return
+            return false
         }
-        canWrite(canID, id, eff == 1L, rtr == 1L, data.size, data)
+        if (canWrite(canID, id, eff == 1L, rtr == 1L, data.size, data) < 0) {
+            addLog("❌ $name 发送失败")
+            return false
+        }
         txCounter += 1
+        return true
     }
 
     fun addLog(line: String) {
-        if (!isLogEmpty) log = log + "${nowTime()} $line"
+        if (!isLogEmpty) log = log.takeLast(299) + "${nowTime()} $line"
     }
 
     private fun startReceive() {
-        job = CoroutineScope(Dispatchers.IO).launch {
+        val fd = canID
+        val reader = CoroutineScope(Dispatchers.IO).launch {
             while (isActive) {
-                val arr = canRead(canID)
-                if (arr.size > 4) {
+                val arr = canRead(fd) ?: continue
+                if (arr.isEmpty()) {
+                    withContext(Dispatchers.Main) {
+                        addLog("❌ $name 接收失败")
+                        close()
+                    }
+                    break
+                }
+                if (arr.size >= 4 && arr[3] in 0L..8L && arr.size >= 4 + arr[3]) {
                     val frame = CanFrame(
                         id = arr[0],
                         eff = arr[1],
@@ -185,11 +198,13 @@ class CanChannelState(var name: String, initialBaudRate: Int) {
                 }
             }
         }
+        reader.invokeOnCompletion { canClose(fd) }
+        job = reader
     }
 }
 
 private val globalPadding = 8.dp
-private var canList = emptyList<String>()
+private var canList by mutableStateOf(emptyList<String>())
 
 @Composable
 private fun AppSocketUI(modifier: Modifier = Modifier) {
@@ -205,14 +220,14 @@ private fun AppSocketUI(modifier: Modifier = Modifier) {
     DisposableEffect(Unit) {
         scope.launch {
             try {
-                copyLibraryToTemp()
+                getPlatform().prepareNativeLibrary()
                 canList = getCanList()
                 println("列表:${canList}")
             } catch (e: Exception) {
                 e.fillInStackTrace()
             }
         }
-        onDispose { }
+        onDispose { can0.close(); can1.close() }
     }
     if (showTips) {
         Dialog(
@@ -220,9 +235,10 @@ private fun AppSocketUI(modifier: Modifier = Modifier) {
         ) {
             Column {
                 Card {
-                    val platform = getPlatform()
+                    val platform = remember { getPlatform() }
+                    val warning = remember { if (needUpdateSystem()) platform.canError ?: "CAN 控制接口不可用" else "" }
                     Text(
-                        text = "${platform.os}-${platform.arch}" + "[${canList.joinToString(",")}]" + (if (needUpdateSystem()) "\n❌需要root权限才能正常操作CAN设备\n" else "") + "\n首次使用提示：\n1. 【未打开时】点击【打开】上方文字可以设置CAN Index和速率\n5. 【已打开】点击 Tx/Rx 可清零计数",
+                        text = "${platform.os}-${platform.arch}" + "[${canList.joinToString(",")}]" + warning + "\n首次使用提示：\n1. 【未打开时】点击【打开】上方文字可以设置CAN Index和速率\n5. 【已打开】点击 Tx/Rx 可清零计数",
                         modifier = Modifier.fillMaxWidth().padding(globalPadding),
                         textAlign = TextAlign.Start,
                         fontSize = 14.sp
@@ -241,15 +257,19 @@ private fun AppSocketUI(modifier: Modifier = Modifier) {
         Column(
             modifier = modifier.fillMaxSize().padding(globalPadding)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(globalPadding)
-            ) {
-                CanCard(ch = can0, "can0", modifier = Modifier.weight(1f))
-                CanCard(ch = can1, "can1", modifier = Modifier.weight(1f))
+            BoxWithConstraints(Modifier.fillMaxWidth().weight(1f, fill = false)) {
+                val columns = if (maxWidth >= 760.dp) 2 else 1
+                val cardWidth = (maxWidth - globalPadding * (columns - 1)) / columns
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(globalPadding)
+                ) {
+                    CanCard(can0, "can0", Modifier.width(cardWidth))
+                    CanCard(can1, "can1", Modifier.width(cardWidth))
+                }
             }
-            Row(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 J1939Panel("节气门", value0)
@@ -270,7 +290,9 @@ private fun AppSocketUI(modifier: Modifier = Modifier) {
                     can1.log = emptyList()
                 })
             }
-            LogPanel(listOf(can0.log, can1.log).flatten())
+            Box(Modifier.fillMaxWidth().weight(0.4f)) {
+                LogPanel(listOf(can0.log, can1.log).flatten())
+            }
         }
     }
 }
@@ -302,6 +324,9 @@ private fun CanCard(
     var dataIncrement by remember { mutableStateOf(false) }
     var isSending by remember { mutableStateOf(false) }
     var sendJob by remember { mutableStateOf<Job?>(null) }
+    DisposableEffect(ch) {
+        onDispose { sendJob?.cancel() }
+    }
 
     var isExpand by remember { mutableStateOf(true) }
     var isTimeoutExpanded by remember { mutableStateOf(false) }
@@ -339,6 +364,7 @@ private fun CanCard(
                             ch.txCounter = 0
                         } else {
                             newCanId = ch.name
+                            baudInput = ch.baudRate.toString()
                             showConfigDialog = true
                         }
                     })
@@ -414,15 +440,17 @@ private fun CanCard(
                                     onClick = {
                                         if (newCanId != ch.name) {
                                             ch.name = newCanId
+                                            ch.isUp = isCanUp(newCanId)
                                             settings["${configKey}_name"] = newCanId
                                         }
-                                        val rate = baudInput.toIntOrNull() ?: 250000
+                                        val rate = baudInput.toInt()
                                         if (rate != ch.baudRate) {
-                                            ch.setRate(rate)
-                                            settings["${configKey}_baud"] = rate
+                                            ch.setRate(rate) { ok ->
+                                                if (ok) settings["${configKey}_baud"] = rate
+                                            }
                                         }
                                         showConfigDialog = false
-                                    }, enabled = newCanId.isNotBlank() && baudInput.isNotBlank()
+                                    }, enabled = newCanId.isNotBlank() && (baudInput.toIntOrNull() ?: 0) > 0
                                 ) {
                                     Text("Ok")
                                 }
@@ -500,32 +528,34 @@ private fun CanCard(
                             }
                         }
                     }
-                    Row(modifier = Modifier.fillMaxWidth()) {
-                        // CAN ID输入
-                        OutlinedTextField(
-                            value = canIdInput,
-                            onValueChange = {
-                                if (it.all { c -> c.isDigit() || c in 'A'..'F' || c in 'a'..'f' }) {
-                                    canIdInput = it.uppercase()
-                                }
-                            },
-                            label = { Text("CAN ID") },
-                            singleLine = true,
-                            modifier = Modifier.weight(3f),
-                            placeholder = { Text(if (frameType == 0L) "000-7FF" else "00000000-1FFFFFFF") })
+                    BoxWithConstraints(Modifier.fillMaxWidth()) {
+                        FlowRow(maxItemsInEachRow = if (maxWidth < 420.dp) 1 else 2) {
+                            // CAN ID输入
+                            OutlinedTextField(
+                                value = canIdInput,
+                                onValueChange = {
+                                    if (it.all { c -> c.isDigit() || c in 'A'..'F' || c in 'a'..'f' }) {
+                                        canIdInput = it.uppercase()
+                                    }
+                                },
+                                label = { Text("CAN ID") },
+                                singleLine = true,
+                                modifier = Modifier.weight(3f),
+                                placeholder = { Text(if (frameType == 0L) "000-7FF" else "00000000-1FFFFFFF") })
 
-                        // 数据输入
-                        OutlinedTextField(
-                            value = canDataInput,
-                            onValueChange = {
-                                if (it.all { c -> c.isDigit() || c in 'A'..'F' || c in 'a'..'f' || c == ' ' } && it.length <= 23) {
-                                    canDataInput = it.uppercase()
-                                }
-                            },
-                            label = { Text("数据") },
-                            singleLine = true,
-                            modifier = Modifier.weight(8f),
-                            placeholder = { Text("例如: A0 A1 A2 A3 A4 A5 A6 A7") })
+                            // 数据输入
+                            OutlinedTextField(
+                                value = canDataInput,
+                                onValueChange = {
+                                    if (it.all { c -> c.isDigit() || c in 'A'..'F' || c in 'a'..'f' || c == ' ' } && it.length <= 23) {
+                                        canDataInput = it.uppercase()
+                                    }
+                                },
+                                label = { Text("数据") },
+                                singleLine = true,
+                                modifier = Modifier.weight(8f),
+                                placeholder = { Text("例如: A0 A1 A2 A3 A4 A5 A6 A7") })
+                        }
                     }
                     // 发送控制参数
                     Row(
@@ -561,10 +591,9 @@ private fun CanCard(
                             placeholder = { Text("100") },
                         )
                     }
-                    Row(
+                    FlowRow(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(globalPadding),
-                        verticalAlignment = Alignment.CenterVertically
+                        horizontalArrangement = Arrangement.spacedBy(globalPadding)
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -605,9 +634,9 @@ private fun CanCard(
                 if (!ch.isOpened) {
                     Button(
                         onClick = {
-                            scope.launch(Dispatchers.IO) {
+                            scope.launch {
                                 if (!ch.isUp) {
-                                    val rate = baudInput.toIntOrNull() ?: ch.baudRate
+                                    val rate = ch.baudRate
                                     ch.setRate(rate) { success ->
                                         if (success) {
                                             ch.up { upSuccess ->
@@ -628,7 +657,7 @@ private fun CanCard(
                 if (ch.isUp) {
                     Button(
                         onClick = {
-                            scope.launch(Dispatchers.IO) {
+                            scope.launch {
                                 if (ch.isOpened) {
                                     sendJob?.cancel()
                                     isSending = false
@@ -719,8 +748,12 @@ private fun startSending(
             return null
         }
 
-        val dataBytes: ByteArray =
-            canDataInput.split(" ").filter { it.isNotBlank() }.map { it.toInt(16).toByte() }.toByteArray()
+        val tokens = canDataInput.split(" ").filter { it.isNotBlank() }
+        if (tokens.size > 8 || tokens.any { it.length > 2 || it.toIntOrNull(16) !in 0..255 }) {
+            ch.addLog("❌ 请输入最多 8 个十六进制字节，用空格分隔")
+            return null
+        }
+        val dataBytes = tokens.map { it.toInt(16).toByte() }.toByteArray()
 
         onStart()
         ch.addLog("▶️ 开始发送 $count 帧，间隔 ${interval}ms")
@@ -734,8 +767,11 @@ private fun startSending(
                 if (!isActive) break // 检查协程是否被取消
 
                 // 发送当前帧
-                withContext(Dispatchers.Main) {
-                    ch.send(currentId, frameType, frameFormat, currentData)
+                val sent = withContext(Dispatchers.Main) {
+                    if (!ch.send(currentId, frameType, frameFormat, currentData)) {
+                        onComplete()
+                        return@withContext false
+                    }
                     val format = HexFormat {
                         upperCase = true
                         bytes.byteSeparator = " "
@@ -746,7 +782,9 @@ private fun startSending(
                             currentId.toString(16).uppercase()
                         },Data=${dataString}"
                     )
+                    true
                 }
+                if (!sent) return@launch
 
                 // 递增ID和数据
                 if (idIncrement) {

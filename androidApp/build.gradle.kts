@@ -34,7 +34,7 @@ kotlin {
 android {
     namespace = "com.example.socketcan"
     compileSdk = libs.versions.android.compileSdk.get().toInt()
-    ndkVersion = "27.0.12077973"
+    ndkVersion = "30.0.16248370"
 
     defaultConfig {
         minSdk = libs.versions.android.minSdk.get().toInt()
@@ -43,22 +43,44 @@ android {
         versionName = appVersion
         externalNativeBuild {
             cmake {
-                // NDK r27 requires this flag to emit 16 KB page-size compatible .so files.
+                // Build for devices with 16 KB memory pages.
                 arguments += listOf("-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON")
             }
         }
     }
 
+    signingConfigs {
+        create("release") {
+            storeFile = file("../platform.jks")
+            keyAlias = "android"
+            keyPassword = "android"
+            storePassword = "android"
+        }
+
+        create("normal") {
+            storeFile = file("../app.jks")
+            keyAlias = "android"
+            keyPassword = "android"
+            storePassword = "android"
+        }
+    }
     flavorDimensions += "version"
 
     productFlavors {
+        create("normal") {
+            dimension = "version"
+            applicationId = "com.example.socketcan.normal"
+            signingConfig = signingConfigs.getByName("normal")
+        }
         create("original") {
             dimension = "version"
             applicationId = "com.example.socketcan"
+            signingConfig = signingConfigs.getByName("release")
         }
         create("androidSettings") {
             dimension = "version"
             applicationId = "android.test.settings"
+            signingConfig = signingConfigs.getByName("release")
         }
     }
     packaging {
@@ -69,23 +91,9 @@ android {
             )
         }
     }
-    signingConfigs {
-        create("release") {
-            storeFile = file("../platform.jks")
-            keyAlias = "android"
-            keyPassword = "android"
-            storePassword = "android"
-        }
-    }
+    // 签名随 flavor 选择，避免默认 debug 签名覆盖产品配置。
     buildTypes {
-        debug {
-            isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("release")
-        }
-        release {
-            isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("release")
-        }
+        debug { signingConfig = null }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_21

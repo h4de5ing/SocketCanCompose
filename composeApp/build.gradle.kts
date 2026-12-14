@@ -25,7 +25,7 @@ kotlin {
 
     sourceSets {
         androidMain.dependencies {
-            compileOnly(files("libs/framework.jar"))
+            compileOnly(files("libs/framework.jar", "libs/can-api.jar"))
         }
         commonMain.dependencies {
             implementation(compose.runtime)
