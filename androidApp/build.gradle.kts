@@ -110,6 +110,8 @@ android {
 
 androidComponents {
     val releaseDirectory = rootProject.layout.buildDirectory.dir("v$appVersion")
+    val serverRoot = providers.gradleProperty("socketCanServerDir").orNull
+        ?: if (File.separatorChar == '\\') """\\192.168.0.74\亿道信息2\RD\SW_A\71备份过来的\APP软件版本\CAN_APP\Socket_CAN""" else null
     onVariants(selector().withBuildType("release")) { variant ->
         val applicationId = variant.applicationId.get()
         val createTime = SimpleDateFormat("yyyyMMddHHmmss").format(Date())
@@ -121,8 +123,16 @@ androidComponents {
             sourceApk.set(variant.artifacts.get(SingleArtifact.APK).map { it.file(apkName) })
             exportedApk.set(releaseDirectory.map { it.file(apkName) })
         }
+        val publishApk = serverRoot?.let { root ->
+            val destination = file(root).resolve("v$appVersion").resolve(apkName)
+            tasks.register<ExportApk>("copy${taskSuffix}ApkToServer") {
+                description = "Copy $apkName to the Socket_CAN server share"
+                sourceApk.set(exportApk.flatMap { it.exportedApk })
+                exportedApk.set(destination)
+            }
+        }
         tasks.matching { it.name == "assemble$taskSuffix" }.configureEach {
-            dependsOn(exportApk)
+            dependsOn(publishApk ?: exportApk)
         }
     }
 }

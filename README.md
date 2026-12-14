@@ -38,6 +38,10 @@ sdkmanager --install "cmake;3.22.1"
 
 三个 Release APK 也会自动汇总到项目根目录的 `build/v<版本号>/`，例如 `build/v4.0.0/`。
 
+Windows 上执行 `assembleRelease` 时，三个 APK 还会自动复制到 `CAN_APP\Socket_CAN\v<版本号>\` 共享目录，文件名与本地归档一致。执行 `assembleNormalRelease` 等单个变体任务只复制对应的 APK。Debug 不上传。仅需本地归档时可运行 `:androidApp:exportNormalReleaseApk` 等导出任务。
+
+可在 Gradle 属性中设置 `socketCanServerDir` 指定共享根目录，构建时自动追加版本目录。Linux 默认仅本地归档，可将该属性设为已挂载的共享目录。
+
 ## Desktop 打包
 
 在 Windows 执行 `.\gradlew.bat :composeApp:createDistributable`，在 Linux 执行
